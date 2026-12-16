@@ -6,6 +6,7 @@ import { readTable } from './tables.js';
 import { decodeDds } from './dds.js';
 import { encodePng } from './png.js';
 import { Terrain } from './terrain.js';
+import { fit, retarget, poe1Rig } from './retarget.js';
 
 const CHAR_RIG = 'Art/Models/CharactersFour/OneRig.ast';
 const SLOTS = { 'Body Armour': 'body', Helmet: 'helmet', Gloves: 'gloves', Boots: 'boots', Shield: 'offhand', TowerShield: 'offhand',
@@ -24,6 +25,15 @@ export class Kit {
     this.model = new ModelKit(fs);
     this.areaModel = new ModelKit(fs, { maxTexture: 512 });  // backdrops: many textures, smaller mips
     this.terrain = new Terrain(fs, this);
+    // older (PoE1-era) cosmetics are weighted to the PoE1 skeleton: move them onto the PoE2 rig
+    this.model.adapt = async (sm, mesh, rig) => {
+      if (rig !== CHAR_RIG) return mesh;
+      const b2 = await this.model.bones(CHAR_RIG), f2 = fit(mesh, b2);
+      if (f2 < 15) return mesh;
+      let b1;
+      try { b1 = await this.model.bones(poe1Rig(sm)); } catch { return mesh; }
+      return fit(mesh, b1) < f2 * 0.5 ? retarget(mesh, b1, b2) : mesh;
+    };
     this.glbs = new Map();     // 'parts/x.glb' -> Promise<Uint8Array>
     this.memo = new Map();
   }
@@ -121,7 +131,8 @@ export class Kit {
   async cosmetics(items, V, classOf, dress) {
     const ARMOUR = { helmets: 'helmet', bodyarmours: 'body', gloves: 'gloves', boots: 'boots' };
     const CLS = { helmet: 'Helmet', body: 'Body Armour', gloves: 'Gloves', boots: 'Boots' };
-    const paths = await this.fs.listFiles(['metadata/items/armours/', 'metadata/items/weapons/', 'metadata/items/quivers/']);
+    const paths = await this.fs.listFiles(['metadata/items/armours/', 'metadata/items/weapons/', 'metadata/items/quivers/',
+      'metadata/effects/microtransactions/bodyarmours/wings/', 'metadata/effects/microtransactions/head/']);
     const used = new Set();  // art folders already shown as base items or uniques
     for (const it of items) for (const p of [...Object.values(it.variants || {}), it.held || '']) if (p) used.add(p.toLowerCase().replace(/\/[^/]*$/, ''));
     // shop names + icons
@@ -133,6 +144,7 @@ export class Kit {
     for (const m of M) {
       const t = (m.Type || '').replace(/ and Attachment$/, '');
       const slot = { 'Helmet Skin': 'helmet', 'Body Armour Skin': 'body', 'Gloves Skin': 'gloves', 'Boots Skin': 'boots',
+        'Body Armour Attachment': 'back', 'Helmet Attachment': 'headattach',
         'Shield Skin': 'offhand', 'Buckler Skin': 'offhand', 'Quiver Skin': 'offhand' }[t] || (/^(Weapon|Sword|Axe|Mace|Bow|Crossbow|Staff|Wand|Dagger|Sceptre|Flail|Maul) Skin$/.test(t) ? 'mainhand' : null);
       if (!slot || !m.Name) continue;
       const id = m.Id.split('/').pop();
@@ -160,17 +172,18 @@ export class Kit {
     for (const p of paths) {
       const seg = p.split('/');
       const slot = ARMOUR[seg[3]];
-      if (!slot || seg.length !== 6 || seg[4] === 'armoursfour') continue;
-      const m = /^(.+?)(strdex|strint|dexint|str|dex|int)(b)?\.ao$/.exec(seg[5]);
+      // <set>/<piece>.ao, or <set>/<colour>/<piece>.ao for recoloured sets
+      if (!slot || seg.length < 6 || seg.length > 7 || seg[4] === 'armoursfour' || seg[4] === 'helmetattachments' && seg.length !== 6 || seg.includes('attachments') || seg.includes('controllers')) continue;
+      const m = /^(.+?)(strdex|strint|dexint|str|dex|int)(b)?\.ao$/.exec(seg.at(-1));
       if (!m) continue;
-      const dir = seg.slice(0, 5).join('/');
+      const dir = seg.slice(0, -1).join('/');
       if (used.has(dir)) continue;
       const attr = { strdex: 'StrDex', strint: 'StrInt', dexint: 'DexInt', str: 'Str', dex: 'Dex', int: 'Int' }[m[2]] + (m[3] ? 'B' : '');
-      if (!sets.has(dir)) sets.set(dir, { slot, folder: seg[4], variants: {} });
+      if (!sets.has(dir)) sets.set(dir, { slot, folder: seg.slice(4, -1).join(' '), variants: {} });
       sets.get(dir).variants[attr] ??= p;
     }
     for (const [dir, st] of sets) {
-      const c = nameFor(st.slot, st.folder);
+      const c = nameFor(st.slot, st.folder.replace(/ /g, ''));
       out.push({ id: 'C:' + dir.split('/').slice(3).join('/'), name: c?.[1] || pretty(st.folder), cls: CLS[st.slot], slot: st.slot,
         level: 0, icon: c?.[2] || null, cosmetic: true, variants: st.variants });
     }
@@ -180,7 +193,7 @@ export class Kit {
       [/sword/, 'One Hand Sword'], [/axe/, 'One Hand Axe'], [/sceptre|scepter/, 'Sceptre'], [/flail/, 'Flail'], [/mace/, 'One Hand Mace'],
       [/wand/, 'Wand'], [/dagger/, 'Dagger'], [/claw/, 'Claw'], [/spear/, 'Spear'], [/focus/, 'Focus'], [/quiver/, 'Quiver'], [/shield|buckler/, 'Shield']];
     const held = paths.filter(p => p.includes('/microtransactions/') && p.endsWith('.ao') && !p.includes('/attachments/')
-      && !/(drop|scabbard|sheath|controller|effect|arrow|projectile|base|_trl(held)?)\.ao$/.test(p.split('/').pop()));
+      && !/(drop|scabbard|sheath|controller|effect|arrow|projectile|base|_trl|_fx|aura_|beam)(held)?\.ao$/.test(p.split('/').pop()) && !p.includes('/fx/'));
     const stems = new Set(held.map(p => p.replace(/held\.ao$/, '.ao')));
     for (const p of held) {
       if (!p.endsWith('held.ao') && stems.has(p) && held.includes(p.replace(/\.ao$/, 'held.ao'))) continue;  // the held copy wins
@@ -199,6 +212,45 @@ export class Kit {
       const it = { id: 'C:' + p.slice('metadata/items/'.length), name: c?.[1] || pretty(file), cls, slot, level: 0,
         icon: c?.[2] || null, cosmetic: true, held: p };
       it.socket = { Bow: 'L_Weapon', Quiver: 'Back' }[cls] || (slot === 'offhand' ? 'L_Weapon' : 'R_Weapon');
+      out.push(it);
+    }
+    // back attachments (wings, capes: own skeleton, hung on the back) and head attachments (horns, masks, halos)
+    const ATTR = /(strdex|strint|dexint|str|dex|int)(b)?(held)?\.ao$/;
+    const FX = /(_fx|fx_|audioevent|trail|_trl|explosion|controller|glow|particle|spawn|effect|_end|_start|_loop|death|attachmentbase)/;
+    const groups = new Map();  // item key -> { slot, at, name, aos: {attr|'': ao} }
+    for (const p of paths) {
+      const seg = p.split('/');
+      const file = seg.at(-1);
+      if (!file.endsWith('.ao') || seg.includes('attachments') || seg.includes('attachment') || seg.includes('fx') || FX.test(file)) continue;
+      let slot, at, setDir;
+      if (p.startsWith('metadata/items/armours/capes/') && seg.length >= 6 && seg.length <= 7) { slot = 'back'; at = 'Back'; setDir = seg.slice(4, -1); }
+      else if (p.startsWith('metadata/effects/microtransactions/bodyarmours/wings/') && seg.length >= 7 && seg.length <= 8) { slot = 'back'; at = 'Back'; setDir = seg.slice(5, -1); }
+      else if (p.startsWith('metadata/items/armours/helmetattachments/') && seg.length === 6) { slot = 'headattach'; at = '<root>'; setDir = [seg[4]]; }
+      else if (p.startsWith('metadata/effects/microtransactions/head/') && seg.length <= 6) { slot = 'headattach'; at = 'Head_Attachment'; setDir = seg.slice(4, -1); }
+      else continue;
+      const am = ATTR.exec(file);
+      const stem = am ? file.slice(0, am.index) : file.replace(/(held)?\.ao$/, '');
+      const key = slot + '|' + seg.slice(0, -1).join('/') + '|' + stem;
+      if (!groups.has(key)) groups.set(key, { slot, at, stem, setDir, dir: seg.slice(0, -1).join('/'), aos: {} });
+      const attr = am ? { strdex: 'StrDex', strint: 'StrInt', dexint: 'DexInt', str: 'Str', dex: 'Dex', int: 'Int' }[am[1]] + (am[2] ? 'B' : '') : '';
+      groups.get(key).aos[attr] ??= p;
+    }
+    // keep pieces that have something to show (a skinned or fixed mesh), checked in parallel
+    const checks = await Promise.all([...groups.values()].map(async (gr) => {
+      const r = await this.ao.resolve(Object.values(gr.aos)[0]).catch(() => null);
+      return r && (r.skins.length || r.fixed.length) ? gr : null;
+    }));
+    const perDir = {};
+    for (const gr of checks) if (gr) perDir[gr.dir] = (perDir[gr.dir] || 0) + 1;
+    for (const gr of checks) {
+      if (!gr) continue;
+      const label = perDir[gr.dir] > 1 ? gr.stem : gr.setDir.join(' ') || gr.stem;
+      const c = nameFor(gr.slot, label.replace(/ /g, ''));
+      const it = { id: 'C:' + (Object.values(gr.aos)[0]).slice('metadata/'.length).replace(/(strdex|strint|dexint|str|dex|int)(b)?(held)?\.ao$/, ''),
+        name: c?.[1] || pretty(label), cls: gr.slot === 'back' ? (/wings/.test(gr.dir) ? 'Wings' : 'Cape') : 'Head Attachment',
+        slot: gr.slot, level: 0, icon: c?.[2] || null, cosmetic: true, socket: gr.at };
+      const attrs = Object.keys(gr.aos).filter(Boolean);
+      if (attrs.length) it.variants = gr.aos; else it.held = gr.aos[''];
       out.push(it);
     }
     // the same shop name on several pieces (colour variants): number them
@@ -295,7 +347,7 @@ export class Kit {
       if (it.variants) {
         const v = it.variants;  // B bodies fall back to their attribute's base variant
         const ao = v[attr] || v[attr.replace(/B$/, '')] || Object.values(v)[0];
-        root = await this.part(ao, '<root>', CHAR_RIG);
+        root = await this.part(ao, it.socket || '<root>', CHAR_RIG);
       } else root = await this.part(it.held, it.socket, CHAR_RIG);
       return { item: it, part: root };
     });

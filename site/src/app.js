@@ -12,8 +12,8 @@ import { toXml, parseBuildXml } from './pob.js';
 
 const q = new URLSearchParams(location.search);
 const $ = (id) => document.getElementById(id);
-const SLOTS = ['mainhand', 'offhand', 'helmet', 'body', 'gloves', 'boots'];
-const SLOT_NAMES = { mainhand: 'Main hand', offhand: 'Off hand', helmet: 'Helmet', body: 'Body armour', gloves: 'Gloves', boots: 'Boots' };
+const SLOTS = ['mainhand', 'offhand', 'helmet', 'body', 'gloves', 'boots', 'back', 'headattach'];
+const SLOT_NAMES = { mainhand: 'Main hand', offhand: 'Off hand', helmet: 'Helmet', body: 'Body armour', gloves: 'Gloves', boots: 'Boots', back: 'Wings / cape', headattach: 'Head attachment' };
 // weapon class -> character animation set (Art/Models/CharactersFour/Animations/<set>)
 const ANIM_FOR = {
   'Two Hand Sword': 'base2hsword', 'Two Hand Axe': 'base2hsword', 'Two Hand Mace': 'basemaul', Bow: 'basebow',

@@ -45,8 +45,9 @@ function readDolm(d, k) {
   const lods = d[o + 2]; o += 3;
   const nshapes = dv.getUint16(o, true); o += 2;
   const vfmt = dv.getUint32(o, true); o += 4;
-  const tri = dv.getUint32(o, true), vc = dv.getUint32(o + 4, true); o += 8;
-  if (lods !== 1) throw new Error(`DOLm lods ${lods}`);
+  // one (tri, vert) count pair per LOD, then LOD 0's shapes, indices and vertices: only LOD 0 is read
+  const tri = dv.getUint32(o, true), vc = dv.getUint32(o + 4, true); o += 8 * lods;
+  if (lods < 1) throw new Error(`DOLm lods ${lods}`);
   if (vfmt & ~0x23b || (vfmt & 0x30) !== 0x30) throw new Error(`unknown terrain vertex format 0x${vfmt.toString(16)}`);
   const shapes = [];
   for (let i = 0; i < nshapes; i++) shapes.push([dv.getUint32(o + 8 * i, true), dv.getUint32(o + 8 * i + 4, true)]);
@@ -64,6 +65,38 @@ function readDolm(d, k) {
     if (hasUv) { uv[i * 2] = f16(dv.getUint16(b + 20, true)); uv[i * 2 + 1] = f16(dv.getUint16(b + 22, true)); }
   }
   return { vfmt, idx, pos, nrm, uv, shapes, end: o + vc * stride };
+}
+
+/**
+ * Older .fmt (version byte < 9, no DOLm block; PoE1-era item art): u8 version, u32 tris, u32 verts, u16 shapes,
+ * u8 points, u16 extra vec3s, u8, bbox f32x6; shapes (u32 name, [v8: u32], u32 material, u32 first tri) as char offsets
+ * into the trailing UTF-16 string table; points (u8, u8, u32 name); indices; vertices of 24 bytes (pos f32x3,
+ * normal i8x4, tangent i8x4, uv f16x2); the extra vec3s; u32 string-table length in chars; the strings.
+ */
+function readOldFmt(d) {
+  const dv = new DataView(d.buffer, d.byteOffset, d.byteLength);
+  if (d[0] > 8) throw new Error(`unknown fmt version ${d[0]}`);
+  const tri = dv.getUint32(1, true), vc = dv.getUint32(5, true), ns = dv.getUint16(9, true), np = d[11], nq = dv.getUint16(12, true);
+  let o = 15 + 24;
+  const recs = [];
+  const rl = d[0] >= 8 ? 16 : 12;  // version 8 adds a u32 after the name
+  for (let i = 0; i < ns; i++, o += rl) recs.push([dv.getUint32(o + rl - 8, true), dv.getUint32(o + rl - 4, true)]);
+  o += 6 * np;
+  const idx = new Uint32Array(tri * 3);
+  if (vc > 0xffff) { for (let i = 0; i < idx.length; i++) idx[i] = dv.getUint32(o + 4 * i, true); o += 4 * idx.length; }
+  else { for (let i = 0; i < idx.length; i++) idx[i] = dv.getUint16(o + 2 * i, true); o += 2 * idx.length; }
+  const strAt = o + vc * 24 + nq * 12;
+  if (strAt + 4 > d.length || strAt + 4 + dv.getUint32(strAt, true) * 2 !== d.length) throw new Error('unexpected old fmt layout');
+  const pos = new Float32Array(vc * 3), nrm = new Float32Array(vc * 3), uv = new Float32Array(vc * 2);
+  for (let i = 0; i < vc; i++) {
+    const b = o + i * 24;
+    pos[i * 3] = dv.getFloat32(b, true); pos[i * 3 + 1] = dv.getFloat32(b + 4, true); pos[i * 3 + 2] = dv.getFloat32(b + 8, true);
+    nrm[i * 3] = dv.getInt8(b + 12) / 127; nrm[i * 3 + 1] = dv.getInt8(b + 13) / 127; nrm[i * 3 + 2] = dv.getInt8(b + 14) / 127;
+    uv[i * 2] = f16(dv.getUint16(b + 20, true)); uv[i * 2 + 1] = f16(dv.getUint16(b + 22, true));
+  }
+  const str = (ch) => { let e = strAt + 4 + ch * 2, t = ''; while (e + 1 < d.length && (d[e] || d[e + 1])) { t += String.fromCharCode(dv.getUint16(e, true)); e += 2; } return t; };
+  const shapes = recs.map(([, first], i) => [first * 3, ((recs[i + 1]?.[1] ?? tri) - first) * 3]);
+  return { m: { idx, pos, nrm, uv, shapes }, mats: recs.map(([mat]) => str(mat)) };
 }
 
 /** Pieces of a DOLm shape: only the vertices its triangles use, re-indexed (np.unique(..., return_inverse)). */
@@ -426,6 +459,7 @@ export class Terrain {
     if (!d) throw new Error(`missing ${p}`);
     let k = 0;
     while (k + 4 <= d.length && !(d[k] === 0x44 && d[k + 1] === 0x4f && d[k + 2] === 0x4c && d[k + 3] === 0x6d)) k++;
+    if (k + 4 > d.length) return readOldFmt(d);
     const m = readDolm(d, k);
     const tail = String.fromCharCode(...d.subarray(m.end, Math.min(d.length, m.end + 65536)));
     const mats = [...tail.matchAll(/((?:[\x20-\x7e]\x00)+?\.\x00m\x00a\x00t\x00)/g)].map(x => x[1].replace(/\x00/g, ''));

@@ -71,7 +71,43 @@ function f16(h) {
   return s * (1 + f / 1024) * 2 ** (e - 15);
 }
 
+/**
+ * Older .smd (version byte < 3, PoE1-era art such as many wings and capes): u8 version, u32 tris, u32 verts,
+ * u8, u16 shapes, u32 name bytes, bbox f32x6, shapes (u32 name bytes, u32 first tri), the UTF-16 names
+ * back to back, indices, then 32-byte vertices laid out as in the newer format.
+ */
+function readOldSmd(d) {
+  const dv = new DataView(d.buffer, d.byteOffset, d.byteLength);
+  const tri = dv.getUint32(1, true), nv = dv.getUint32(5, true), ns = dv.getUint16(10, true), nameBytes = dv.getUint32(12, true);
+  const start = d[0] >= 2 ? 0x2c : 0x28;  // version 2 has one more u32 first
+  let o = start;
+  const recs = [];
+  for (let i = 0; i < ns; i++, o += 8) recs.push([dv.getUint32(o, true), dv.getUint32(o + 4, true)]);
+  const names = recs.map(([n]) => { let t = ''; for (let k = 0; k < n; k += 2) t += String.fromCharCode(dv.getUint16(o + k, true)); o += n; return t; });
+  if (o !== start + ns * 8 + nameBytes) throw new Error('unexpected old smd layout');
+  const shapes = recs.map(([, first], i) => [first * 3, ((recs[i + 1]?.[1] ?? tri) - first) * 3]);
+  const idx = new Uint32Array(tri * 3);
+  if (nv > 0xffff) { for (let i = 0; i < idx.length; i++) idx[i] = dv.getUint32(o + 4 * i, true); o += 4 * idx.length; }
+  else { for (let i = 0; i < idx.length; i++) idx[i] = dv.getUint16(o + 2 * i, true); o += 2 * idx.length; }
+  if (o + nv * 32 > d.length) throw new Error('unexpected old smd layout');
+  const pos = new Float32Array(nv * 3), nrm = new Float32Array(nv * 3), uv = new Float32Array(nv * 2);
+  const joints = new Uint8Array(nv * 4), wts = new Float32Array(nv * 4);
+  for (let i = 0; i < nv; i++) {
+    const b = o + i * 32;
+    for (let k = 0; k < 3; k++) pos[i * 3 + k] = dv.getFloat32(b + 4 * k, true);
+    const nx = dv.getInt8(b + 12) / 127, ny = dv.getInt8(b + 13) / 127, nz = dv.getInt8(b + 14) / 127;
+    const nl = Math.max(Math.hypot(nx, ny, nz), 1e-6);
+    nrm[i * 3] = nx / nl; nrm[i * 3 + 1] = ny / nl; nrm[i * 3 + 2] = nz / nl;
+    uv[i * 2] = f16(dv.getUint16(b + 20, true)); uv[i * 2 + 1] = f16(dv.getUint16(b + 22, true));
+    let sum = 0;
+    for (let k = 0; k < 4; k++) { joints[i * 4 + k] = d[b + 24 + k]; sum += d[b + 28 + k]; }
+    for (let k = 0; k < 4; k++) wts[i * 4 + k] = d[b + 28 + k] / Math.max(sum, 1);
+  }
+  return { shapes, idx, pos, nrm, uv, joints, wts, names };
+}
+
 export function readSmd(d, header) {
+  if (d[0] < 3 && String.fromCharCode(...d.subarray(0x20, 0x24)) !== 'DOLm') return readOldSmd(d);
   const dv = new DataView(d.buffer, d.byteOffset, d.byteLength);
   const shapeCount = dv.getUint16(2, true);
   if (String.fromCharCode(...d.subarray(0x20, 0x24)) !== 'DOLm') throw new Error('unexpected smd layout');
@@ -79,7 +115,8 @@ export function readSmd(d, header) {
   const nShapes = dv.getUint16(o, true); o += 2;
   if (nShapes !== shapeCount) throw new Error('smd shape count mismatch');
   const vfmt = dv.getUint32(o, true); o += 4;
-  const tri = dv.getUint32(o, true), nv = dv.getUint32(o + 4, true); o += 8;
+  // one (tri, vert) count pair per LOD (byte 0x26), then LOD 0's shapes, indices and vertices
+  const tri = dv.getUint32(o, true), nv = dv.getUint32(o + 4, true); o += 8 * Math.max(1, d[0x26]);
   const shapes = [];
   for (let i = 0; i < nShapes; i++) shapes.push([dv.getUint32(o + 8 * i, true), dv.getUint32(o + 8 * i + 4, true)]);
   o += 8 * nShapes;
@@ -136,7 +173,7 @@ export function readAstBones(d) {
     for (let k = 0; k < 16; k++) m[k] = dv.getFloat32(o + 2 + 4 * k, true);
     o += 66;
     let name;
-    if (d[0] < 10) {  // old (v6) skeletons: u8 name length, names like 'skinned_idle_X|root_jntBnd'
+    if (d[0] < 9) {  // old (v6) skeletons: u8 name length (v9+: u16), names like 'skinned_idle_X|root_jntBnd'
       const ln = d[o];
       name = String.fromCharCode(...d.subarray(o + 1, o + 1 + ln)).split('|').at(-1);
       o += 1 + ln;
@@ -233,11 +270,12 @@ export class ModelKit {
     return this.textures.get(key);
   }
 
-  async readSkinned(smPath) {
+  async readSkinned(smPath, rig = null) {
     const sm = readSm(await this.fs.readText(smPath));
     const [smdBytes, header] = await Promise.all([this.fs.readFile(sm.smd), this.fs.readFile(sm.smd + '.header')]);
     if (!smdBytes) throw new Error(`missing ${sm.smd}`);
-    return { ...sm, mesh: readSmd(smdBytes, header) };
+    const mesh = readSmd(smdBytes, header);
+    return { ...sm, mesh: this.adapt ? await this.adapt(smPath, mesh, rig) : mesh };
   }
 
   async bones(astPath) {
@@ -299,7 +337,7 @@ export class ModelKit {
     const { node0, skin } = g.addSkeleton(bones);
     const meshNodes = [], stats = [];
     for (const sm of smPaths) {
-      const { nodes, stat } = await this.addSkinnedMesh(g, sm, skin, splitShapes);
+      const { nodes, stat } = await this.addSkinnedMesh(g, sm, { skin, rig: astPath }, splitShapes);
       meshNodes.push(...nodes); stats.push(stat);
     }
     const root = { name: name || (smPaths[0] ? smPaths[0].split('/').pop().replace(/\.sm$/i, '') : 'rig'), children: [node0, ...meshNodes] };
@@ -313,7 +351,8 @@ export class ModelKit {
 
   async addSkinnedMesh(glb, smPath, skin, splitShapes) {
     const g = glb.g;
-    const { mats, mesh } = await this.readSkinned(smPath);
+    const rig = skin.rig; skin = skin.skin;
+    const { mats, mesh } = await this.readSkinned(smPath, rig);
     const attrs = {
       POSITION: glb.acc(mesh.pos, 'VEC3', 5126, 34962, 3, true),
       NORMAL: glb.acc(mesh.nrm, 'VEC3', 5126, 34962, 3),
