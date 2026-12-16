@@ -1,0 +1,18 @@
+{
+  "name": "exile-fitting-room",
+  "private": true,
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "build": "node site/build.mjs",
+    "dev": "node site/dev.mjs"
+  },
+  "dependencies": {
+    "ooz-wasm": "^2.0.0",
+    "pathofexile-dat": "^16.1.1",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}
