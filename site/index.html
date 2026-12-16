@@ -70,7 +70,7 @@
   .slot .txt { flex: 1; min-width: 0; }
   .slot .k { color: var(--dim); font-size: 10px; text-transform: uppercase; letter-spacing: .05em; }
   .slot .n { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .slot .n.UNIQUE { color: #c8803c; } .slot .n.RARE { color: #e3d26a; } .slot .n.MAGIC { color: #8888ff; }
+  .slot .n.UNIQUE { color: #c8803c; } .slot .n.COSMETIC { color: #7fc8d8; } .slot .n.RARE { color: #e3d26a; } .slot .n.MAGIC { color: #8888ff; }
   .slot .b { color: var(--dim); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .slot .x { background: none; border: 0; color: #888; padding: 0 4px; visibility: hidden; cursor: pointer; }
   .slot.filled .x { visibility: visible; }
@@ -87,6 +87,7 @@
   #picker .filters select { flex: 1; min-width: 0; background: #1d1f24; color: #ddd; border: 1px solid #3a3d44; padding: 4px; }
   #picker .hint { color: var(--dim); font-size: 11px; margin-top: 6px; text-align: center; }
   #list .it .nm.u { color: #c8803c; }
+  #list .it .nm.c { color: #7fc8d8; }
   .slot .cyc { background: none; border: 0; color: #888; padding: 0 3px; cursor: pointer; font-size: 15px; }
   .slot .cyc:hover { color: var(--gold2); }
   #list { overflow-y: auto; flex: 1; }
@@ -156,7 +157,7 @@
 <div id="picker" class="panel">
   <div class="head"><b id="pickTitle"></b><button id="pickClose">close ✕</button></div>
   <div class="tabs" id="pickTabs">
-    <button data-k="all">All</button><button data-k="unique">Uniques</button><button data-k="base">Base types</button>
+    <button data-k="all">All</button><button data-k="unique">Uniques</button><button data-k="cosmetic">Cosmetics</button><button data-k="base">Base types</button>
   </div>
   <div class="filters">
     <select id="pickCls"></select>

@@ -354,7 +354,7 @@ function showSlot(slot) {
   const pob = build?.slots[slot]?.id === q.get(slot) ? build.slots[slot] : null;
   const n = el.querySelector('.n');
   n.textContent = pob ? pob.name : it ? it.name : '—';
-  n.className = 'n ' + (pob?.rarity || (it?.unique ? 'UNIQUE' : ''));
+  n.className = 'n ' + (pob?.rarity || (it?.unique ? 'UNIQUE' : it?.cosmetic ? 'COSMETIC' : ''));
   el.querySelector('.b').textContent = pob && pob.name !== pob.base ? pob.base : it ? it.cls : '';
   setIcon(el.querySelector('.ic'), it);
 }
@@ -373,7 +373,9 @@ async function setSlot(slot, id, { auto = true } = {}) {
     if (busy[slot] !== token) return;  // a newer pick for this slot won
     if (slot === 'offhand' && m.part.at === 'R_Weapon') m.part.at = 'L_Weapon';  // dual wield: off-hand weapon in the left hand
     await lo.equip(slot, m);
-    status('ready');
+    const shows = (n) => n.glb || (n.children || []).some(shows);
+    if (shows(m.part)) status('ready');
+    else status(`${it.name}: this model uses an older file format the viewer can't read yet`, true);
   }
   if (slot === 'offhand' && auto && /^idle/.test(clipSel.value)) play(defaultClip());
   if (slot === 'mainhand' && auto) {
@@ -397,6 +399,7 @@ const iconObserver = new IntersectionObserver((entries) => {
 }, { root: list, rootMargin: '200px' });
 // PoB-style browser: uniques and base types for the slot, by type, searchable; arrows try items in turn
 let pickKind = 'all';
+const SHOW_CLS = { TowerShield: 'Shield' };
 const pickCls = $('pickCls'), pickSort = $('pickSort');
 for (const b of $('pickTabs').children) b.onclick = () => { pickKind = b.dataset.k; renderList(); };
 pickCls.onchange = renderList;
@@ -405,14 +408,14 @@ const fitsSlot = (it, slot) => it.slot === slot || (slot === 'offhand' && it.slo
 function slotItems(slot, { filtered = true } = {}) {
   const terms = filtered ? search.value.toLowerCase().split(/\s+/).filter(Boolean) : [];
   const items = catalog.filter(i => fitsSlot(i, slot)
-    && (!filtered || pickKind === 'all' || (pickKind === 'unique') === !!i.unique)
+    && (!filtered || pickKind === 'all' || pickKind === (i.unique ? 'unique' : i.cosmetic ? 'cosmetic' : 'base'))
     && (!filtered || !pickCls.value || i.cls === pickCls.value)
     && terms.every(t => `${i.name} ${i.cls}`.toLowerCase().includes(t)));
   const cmp = (a, b) => a < b ? -1 : a > b ? 1 : 0;
   const by = filtered ? pickSort.value : 'type';
   return items.sort(by === 'name' ? (a, b) => cmp(a.name, b.name)
     : by === 'level' ? (a, b) => a.level - b.level || cmp(a.name, b.name)
-    : (a, b) => cmp(a.slot === slot ? 0 : 1, b.slot === slot ? 0 : 1) || cmp(a.cls, b.cls) || cmp(!!a.unique, !!b.unique) || a.level - b.level || cmp(a.name, b.name));
+    : (a, b) => cmp(a.slot === slot ? 0 : 1, b.slot === slot ? 0 : 1) || cmp(a.cls, b.cls) || cmp(!!a.cosmetic, !!b.cosmetic) || cmp(!!a.unique, !!b.unique) || a.level - b.level || cmp(a.name, b.name));
 }
 // ‹ › on a slot: the next item in the picker's current list (or the whole slot's list when the picker is shut)
 function cycle(slot, d) {
@@ -464,7 +467,7 @@ function renderList() {
     }
     const row = document.createElement('div');
     row.className = 'it'; row.dataset.id = it.id;
-    row.innerHTML = `<img alt=""><div><div class="nm${it.unique ? ' u' : ''}">${esc(it.name)}</div><div class="meta">${it.unique ? `Unique ${esc(it.cls)}` : `${esc(it.cls)} · level ${it.level}`}</div></div>`;
+    row.innerHTML = `<img alt=""><div><div class="nm${it.unique ? ' u' : it.cosmetic ? ' c' : ''}">${esc(it.name)}</div><div class="meta">${it.unique ? `Unique ${esc(it.cls)}` : it.cosmetic ? `Cosmetic ${esc(SHOW_CLS[it.cls] || it.cls)}` : `${esc(it.cls)} · level ${it.level}`}</div></div>`;
     row.onclick = () => setSlot(pickSlot, it.id);
     frag.appendChild(row);
   }

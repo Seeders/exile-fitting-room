@@ -1,7 +1,8 @@
 // Parse and resolve PoE2 animated-object (.ao) text files (port of tools/poe_ao.py).
 // An .ao is brace-structured text: `version 3`, `extends "Metadata/Parent"`, `Section { key = "value" Sub { ... } }`.
 // Event scripts (`on_x = { ... }`) are skipped.
-const TOKEN = /"(?:[^"\\]|\\.)*"|[{}=]|[^\s{}="]+/g;
+// '...' holds multi-line JSON (RenderPasses): one token, or its braces would end the enclosing section
+const TOKEN = /"(?:[^"\\]|\\.)*"|'[^']*'|[{}=]|[^\s{}="']+/g;
 
 export function parse(text) {
   const toks = text.match(TOKEN) || [];
@@ -51,7 +52,7 @@ export class AoResolver {
   /** Flatten an .ao and its extends chain (same shape as poe_ao.resolve). */
   async resolve(path, depth = 0) {
     const out = { path, skins: [], skeleton: null, attachments: [], aliases: {}, sockets: {}, hiding: {},
-      hide_segments: [], attach_bone: null, missing: false };
+      hide_segments: [], attach_bone: null, fixed: [], missing: false };
     const parsed = await this.load(path);
     if (!parsed) { out.missing = true; return out; }
     const { ext, entries } = parsed;
@@ -65,6 +66,7 @@ export class AoResolver {
       out.hiding = Object.fromEntries(Object.entries(base.hiding).map(([k, v]) => [k, [...v]]));
       out.hide_segments = [...base.hide_segments];
       out.attach_bone = base.attach_bone;
+      out.fixed = [...base.fixed];
     }
     let sock = null;
     for (const [sec, k, v] of entries) {
@@ -83,6 +85,8 @@ export class AoResolver {
           const name = sp < 0 ? v : v.slice(0, sp);
           out.aliases[name] = splitList(sp < 0 ? '' : v.slice(sp + 1));
         } else if (k === 'hide_segments') out.hide_segments.push(...splitList(v));
+      } else if (sec === 'client/FixedMesh') {
+        if (k === 'fixed_mesh') out.fixed.push(v);
       } else if (sec === 'client/ClientAnimationController') {
         if (k === 'skeleton') out.skeleton = v;
         else if (k === 'socket') sock = (out.sockets[v] ??= {});

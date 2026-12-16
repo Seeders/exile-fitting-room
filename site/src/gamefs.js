@@ -132,7 +132,7 @@ function parseBundlesAndFiles(idx) {
   if (o + 4 > idx.length) return null;
   const fc = dv.getUint32(o, true); o += 4;
   if (o + fc * 20 > idx.length) return null;
-  return { names, files: idx.slice(o, o + fc * 20) };
+  return { names, files: idx.slice(o, o + fc * 20), end: o + fc * 20 };
 }
 
 function buildLookup({ names, files }) {
@@ -169,6 +169,7 @@ export class GameFS {
       let parsed = null;
       await readPrefix(this.source, name, hdr, (b) => { onProgress(name, b.length, hdr.size); return !!(parsed = parseBundlesAndFiles(b)); });
       if (!parsed) throw new Error(`could not read ${name}`);
+      if (name === '_.index.bin') this.tail = { hdr, end: parsed.end };  // where the folder records start
       return buildLookup(parsed);
     };
     this.main = await load('_.index.bin');
@@ -189,6 +190,46 @@ export class GameFS {
     return (high && this.high?.(p)) || this.main(p);
   }
 
+  /**
+   * Every file path under the given folders (lowercase, e.g. 'metadata/items/armours/'), from the main index's
+   * folder records and packed path list (bundle scheme: dirs u64 hash, i32 offset, i32 size, i32 recursive size;
+   * then an embedded bundle of path reps). Only the index tail is decompressed, once.
+   */
+  async listFiles(prefixes) {
+    if (!this.paths) this.paths = (async () => {
+      const { hdr, end } = this.tail;
+      const tail = await readSlice(this.source, '_.index.bin', hdr, end, hdr.size - end);
+      const dv = new DataView(tail.buffer, tail.byteOffset, tail.byteLength);
+      const n = dv.getUint32(0, true), dirs = tail.subarray(4, 4 + n * 20);
+      const mem = tail.subarray(4 + n * 20);
+      const src = { read: async (_n, a = 0, b) => mem.subarray(a, b ?? mem.length) };
+      const ph = await bundleHeader(src, 'reps');
+      const reps = await readSlice(src, 'reps', ph, 0, ph.size);
+      return { dirs, reps };
+    })();
+    const { dirs, reps } = await this.paths;
+    const dd = new DataView(dirs.buffer, dirs.byteOffset, dirs.byteLength);
+    const rd = new DataView(reps.buffer, reps.byteOffset, reps.byteLength);
+    const want = prefixes.map(p => p.toLowerCase());
+    const out = [];
+    for (let i = 0; i < dirs.length / 20; i++) {
+      const off = dd.getUint32(i * 20 + 8, true), size = dd.getUint32(i * 20 + 12, true);
+      // a record starts with BASE_MODE ON (0), sometimes OFF (0) at once; the first string carries the folder
+      let k = off;
+      while (k < off + size && rd.getInt32(k, true) === 0) k += 4;
+      if (k >= off + size) continue;
+      k += 4;
+      const z = reps.indexOf(0, k);
+      const first = td.decode(reps.subarray(k, Math.min(z, k + 200))).toLowerCase();
+      if (!want.some(w => first.startsWith(w) || w.startsWith(first))) continue;
+      for (const p of unpackPaths(reps.subarray(off, off + size))) {
+        const l = p.toLowerCase();
+        if (want.some(w => l.startsWith(w))) out.push(l);
+      }
+    }
+    return out;
+  }
+
   /** File bytes (full-res where a streaming copy exists), or null. */
   async readFile(p, opts) {
     const loc = this.locate(p, opts);
@@ -200,6 +241,22 @@ export class GameFS {
     const b = await this.readFile(p);
     return b ? decodeText(b) : null;
   }
+}
+
+/** Packed path list: i32 index (0 toggles base mode), then a string appended to bases[index-1]. */
+function unpackPaths(data) {
+  const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  let o = 0, baseMode = false, bases = [];
+  const out = [];
+  while (o + 4 <= data.length) {
+    const i = dv.getInt32(o, true) - 1; o += 4;
+    if (i === -1) { baseMode = !baseMode; if (baseMode) bases = []; continue; }
+    const z = data.indexOf(0, o);
+    let p = td.decode(data.subarray(o, z)); o = z + 1;
+    if (i < bases.length) p = bases[i] + p;
+    (baseMode ? bases : out).push(p);
+  }
+  return out;
 }
 
 export function decodeText(raw) {

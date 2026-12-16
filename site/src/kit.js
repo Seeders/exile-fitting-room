@@ -1,7 +1,7 @@
 // Runtime assets for the viewer, built from the visitor's own install (port of tools/export_kit.py).
 // Same manifests as the local server's /web/*.json; GLBs live in this.glbs (name -> bytes) instead of files.
 import { AoResolver } from './ao.js';
-import { ModelKit } from './model.js';
+import { ModelKit, Glb } from './model.js';
 import { readTable } from './tables.js';
 import { decodeDds } from './dds.js';
 import { encodePng } from './png.js';
@@ -105,10 +105,109 @@ export class Kit {
           if (it) items.push(it);
         });
       } catch (e) { console.warn('uniques unavailable', e); }
+      try { items.push(...await this.cosmetics(items, V, classOf, dress)); } catch (e) { console.warn('cosmetics unavailable', e); }
       const cmp = (a, b) => a < b ? -1 : a > b ? 1 : 0;
       items.sort((a, b) => cmp(a.slot, b.slot) || cmp(a.cls, b.cls) || a.level - b.level || cmp(a.name, b.name));
       return items;
     });
+  }
+
+  /**
+   * Cosmetic skins (supporter packs, shop items): armour sets are art folders with the same per-attribute .ao
+   * variants as normal armour; weapon/shield/quiver skins are .ao files under 'microtransactions' folders. The
+   * game keeps their shop names and icons in MtxTypes + ItemVisualIdentity, matched here by name (no table
+   * links them), else the folder name is shown.
+   */
+  async cosmetics(items, V, classOf, dress) {
+    const ARMOUR = { helmets: 'helmet', bodyarmours: 'body', gloves: 'gloves', boots: 'boots' };
+    const CLS = { helmet: 'Helmet', body: 'Body Armour', gloves: 'Gloves', boots: 'Boots' };
+    const paths = await this.fs.listFiles(['metadata/items/armours/', 'metadata/items/weapons/', 'metadata/items/quivers/']);
+    const used = new Set();  // art folders already shown as base items or uniques
+    for (const it of items) for (const p of [...Object.values(it.variants || {}), it.held || '']) if (p) used.add(p.toLowerCase().replace(/\/[^/]*$/, ''));
+    // shop names + icons
+    const [M] = await Promise.all([readTable(this.fs, this.schema, 'MtxTypes', ['Id', 'Name', 'Type'])]);
+    const iconOf = new Map(V.filter(v => /^Microtransaction/i.test(v.Id || '')).map(v => [v.Id.toLowerCase().replace(/_$/, ''), v.DDSFile]));
+    const SLOTWORDS = /(bodyarmour|armour|armor|helmet|helm|hat|hood|mask|gloves|glove|boots|boot|body|set|weapons?|held|twohand|onehand|[12]h|sword|axe|mace|maul|hammer|bow|crossbow|staff|qstaff|quarterstaff|warstaff|wand|dagger|claw|spear|sceptre|scepter|flail|shield|focus|quiver|\d+)$/;
+    const key = (s) => { s = s.toLowerCase().replace(/^microtransaction/, '').replace(/[^a-z0-9]/g, ''); let t; do { t = s; s = s.replace(SLOTWORDS, ''); } while (s !== t && s.length > 3); return s; };
+    const shop = {};  // slot type -> [key, name, icon]
+    for (const m of M) {
+      const t = (m.Type || '').replace(/ and Attachment$/, '');
+      const slot = { 'Helmet Skin': 'helmet', 'Body Armour Skin': 'body', 'Gloves Skin': 'gloves', 'Boots Skin': 'boots',
+        'Shield Skin': 'offhand', 'Buckler Skin': 'offhand', 'Quiver Skin': 'offhand' }[t] || (/^(Weapon|Sword|Axe|Mace|Bow|Crossbow|Staff|Wand|Dagger|Sceptre|Flail|Maul) Skin$/.test(t) ? 'mainhand' : null);
+      if (!slot || !m.Name) continue;
+      const id = m.Id.split('/').pop();
+      (shop[slot] ??= []).push([key(id), m.Name, iconOf.get(id.toLowerCase()) || null]);
+    }
+    // best shop entry for an art name: exact key, else the longest shared prefix (6+ letters); ties go to the
+    // entry whose name says the weapon kind ("Winter Dragon Bow" over "Winter Dragon Sword" for a bow)
+    const nameFor = (slot, stem, kind = '') => {
+      const k = key(stem);
+      if (k.length < 4) return null;
+      const word = kind.toLowerCase().split(' ').pop();
+      let best = null, bs = 0;
+      for (const c of shop[slot] || []) {
+        let l = c[0] === k ? 1000 : c[0].length >= 6 && k.length >= 6 && (k.startsWith(c[0]) || c[0].startsWith(k)) ? Math.min(c[0].length, k.length) : 0;
+        if (!l) continue;
+        if (word && c[1].toLowerCase().includes(word)) l += 0.5;
+        if (l > bs) { bs = l; best = c; }
+      }
+      return best;
+    };
+    const pretty = (s) => s.replace(/held$|\.ao$/g, '').replace(/[_-]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+    const out = [], seen = new Set();
+    // armour sets: metadata/items/armours/<slot folder>/<set>/<stem><Attr>[B].ao
+    const sets = new Map();
+    for (const p of paths) {
+      const seg = p.split('/');
+      const slot = ARMOUR[seg[3]];
+      if (!slot || seg.length !== 6 || seg[4] === 'armoursfour') continue;
+      const m = /^(.+?)(strdex|strint|dexint|str|dex|int)(b)?\.ao$/.exec(seg[5]);
+      if (!m) continue;
+      const dir = seg.slice(0, 5).join('/');
+      if (used.has(dir)) continue;
+      const attr = { strdex: 'StrDex', strint: 'StrInt', dexint: 'DexInt', str: 'Str', dex: 'Dex', int: 'Int' }[m[2]] + (m[3] ? 'B' : '');
+      if (!sets.has(dir)) sets.set(dir, { slot, folder: seg[4], variants: {} });
+      sets.get(dir).variants[attr] ??= p;
+    }
+    for (const [dir, st] of sets) {
+      const c = nameFor(st.slot, st.folder);
+      out.push({ id: 'C:' + dir.split('/').slice(3).join('/'), name: c?.[1] || pretty(st.folder), cls: CLS[st.slot], slot: st.slot,
+        level: 0, icon: c?.[2] || null, cosmetic: true, variants: st.variants });
+    }
+    // held skins: weapons, shields, foci, quivers
+    const KIND = [[/crossbow/, 'Crossbow'], [/bow/, 'Bow'], [/qstaff|quarterstaff|warstaff/, 'Warstaff'], [/staff/, 'Staff'],
+      [/2hsword|twohandsword/, 'Two Hand Sword'], [/2haxe|twohandaxe/, 'Two Hand Axe'], [/2hmace|maul|hammer|twohandmace/, 'Two Hand Mace'],
+      [/sword/, 'One Hand Sword'], [/axe/, 'One Hand Axe'], [/sceptre|scepter/, 'Sceptre'], [/flail/, 'Flail'], [/mace/, 'One Hand Mace'],
+      [/wand/, 'Wand'], [/dagger/, 'Dagger'], [/claw/, 'Claw'], [/spear/, 'Spear'], [/focus/, 'Focus'], [/quiver/, 'Quiver'], [/shield|buckler/, 'Shield']];
+    const held = paths.filter(p => p.includes('/microtransactions/') && p.endsWith('.ao') && !p.includes('/attachments/')
+      && !/(drop|scabbard|sheath|controller|effect|arrow|projectile|base|_trl(held)?)\.ao$/.test(p.split('/').pop()));
+    const stems = new Set(held.map(p => p.replace(/held\.ao$/, '.ao')));
+    for (const p of held) {
+      if (!p.endsWith('held.ao') && stems.has(p) && held.includes(p.replace(/\.ao$/, 'held.ao'))) continue;  // the held copy wins
+      const file = p.split('/').pop().replace(/\.ao$/, '');
+      const rest = p.split('/microtransactions/')[1];
+      let cls = null, slot = null;
+      if (!/^metadata\/items\/weapons\/microtransactions\//.test(p)) { const c = classOf(p); if (c) { cls = c[0]; slot = c[1][1]; } }
+      if (!cls) { const k = KIND.find(([re]) => re.test(rest)); if (k) cls = k[1]; }
+      if (!cls) continue;
+      if (!slot) slot = ['Focus', 'Quiver', 'Shield'].includes(cls) ? 'offhand' : 'mainhand';
+      if (cls === 'Shield') cls = 'TowerShield';
+      const dedupe = p.replace(/held\.ao$/, '');
+      if (seen.has(dedupe) || used.has(p.replace(/\/[^/]*$/, '')) && !p.includes('/microtransactions/')) continue;
+      seen.add(dedupe);
+      const c = nameFor(slot, file, cls.replace('TowerShield', 'Shield').replace('Warstaff', 'Staff'));
+      const it = { id: 'C:' + p.slice('metadata/items/'.length), name: c?.[1] || pretty(file), cls, slot, level: 0,
+        icon: c?.[2] || null, cosmetic: true, held: p };
+      it.socket = { Bow: 'L_Weapon', Quiver: 'Back' }[cls] || (slot === 'offhand' ? 'L_Weapon' : 'R_Weapon');
+      out.push(it);
+    }
+    // the same shop name on several pieces (colour variants): number them
+    const count = {};
+    const k = (it) => it.cls + '|' + it.name;
+    for (const it of out) count[k(it)] = (count[k(it)] || 0) + 1;
+    const n = {};
+    for (const it of out) if (count[k(it)] > 1) it.name += ` (${n[k(it)] = (n[k(it)] || 0) + 1})`;
+    return out;
   }
 
   armourVariants(dropAo) {
@@ -143,6 +242,25 @@ export class Kit {
           { convertRoot: false, splitShapes: true, name: slug(aoPath) })).glb);
         node.glb = rel; node.rig = own ? 'own' : 'parent';
         if (own) node.root_bone = (await this.model.bones(own))[0].name;
+      } catch (e) {
+        this.glbs.delete(rel);
+        node.error = `${e.name}: ${e.message}`;
+      }
+    }
+    else if (r.fixed.length) {  // static (unskinned) mesh, e.g. some weapon skins: hangs off its socket like an own-rig part
+      const rel = `parts/${slug(aoPath)}.glb`;
+      try {
+        await this.glb(rel, async () => {
+          const glb = new Glb();
+          const prims = [];
+          for (const f of r.fixed) for (const p of await this.terrain.fmtMeshes(f)) prims.push(await this.terrain.prim(glb, p));
+          if (!prims.length) throw new Error('no fixed mesh');
+          glb.g.meshes.push({ name: slug(aoPath), primitives: prims });
+          glb.g.nodes.push({ name: slug(aoPath), mesh: 0 });
+          glb.g.scenes[0].nodes = [0];
+          return glb.write();
+        });
+        node.glb = rel; node.rig = 'own';
       } catch (e) {
         this.glbs.delete(rel);
         node.error = `${e.name}: ${e.message}`;
